@@ -68,6 +68,18 @@ type Settings struct {
 	//
 	// Deprecated: HostIPAddress is depreciated, use HostIPAddresses instead
 	HostIPAddress datatype.Address
+
+	// AllowDWROverride lets the application register its own handler
+	// for DWR with Handle, HandleFunc or HandleIdx, replacing the
+	// built-in one that answers with DWA. The application handler then
+	// owns the DWA, which is useful when every write on a connection
+	// must go through the application, for example to serialize writes
+	// or bound them with a deadline. Like other application handlers,
+	// it only runs after the peer has passed the CER/CEA handshake.
+	//
+	// When unset, DWR stays reserved to the state machine and an attempt
+	// to register a handler for it is reported on ErrorReports.
+	AllowDWROverride bool
 }
 
 var (
@@ -123,7 +135,15 @@ func (sm *StateMachine) Handle(cmd string, handler diam.Handler) {
 
 func (sm *StateMachine) HandleIdx(cmd diam.CommandIndex, handler diam.Handler) {
 	switch cmd {
-	case baseCERIdx, baseCEAIdx, baseDWRIdx:
+	case baseDWRIdx:
+		if sm.cfg.AllowDWROverride {
+			sm.mux.HandleIdx(cmd, handshakeOK(handler.ServeDIAM))
+			return
+		}
+		sm.Error(&diam.ErrorReport{
+			Error: fmt.Errorf("cannot overwrite %v command in the state machine", cmd),
+		})
+	case baseCERIdx, baseCEAIdx:
 		sm.Error(&diam.ErrorReport{
 			Error: fmt.Errorf("cannot overwrite %v command in the state machine", cmd),
 		})
@@ -135,7 +155,18 @@ func (sm *StateMachine) HandleIdx(cmd diam.CommandIndex, handler diam.Handler) {
 // HandleFunc implements the diam.Handler interface.
 func (sm *StateMachine) HandleFunc(cmd string, handler diam.HandlerFunc) {
 	switch cmd {
-	case "CER", "CEA", "DWR":
+	case "DWR":
+		if sm.cfg.AllowDWROverride {
+			// DWR is dispatched by its command index first, so both
+			// registrations are replaced.
+			sm.mux.Handle(cmd, handshakeOK(handler))
+			sm.mux.HandleIdx(baseDWRIdx, handshakeOK(handler))
+			return
+		}
+		sm.Error(&diam.ErrorReport{
+			Error: fmt.Errorf("cannot overwrite %s command in the state machine", cmd),
+		})
+	case "CER", "CEA":
 		sm.Error(&diam.ErrorReport{
 			Error: fmt.Errorf("cannot overwrite %s command in the state machine", cmd),
 		})
